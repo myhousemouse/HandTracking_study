@@ -1,0 +1,121 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>✋ Hand Tracking — MediaPipe</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Outfit:wght@300;500;700&display=swap');
+  *{margin:0;padding:0;box-sizing:border-box;}
+  :root{--bg:#0a0a0f;--surface:#12121a;--border:#1e1e2e;--text:#e8e8f0;--muted:#6b6b80;--accent:#00e5a0;}
+  body{background:var(--bg);color:var(--text);font-family:'Outfit',sans-serif;min-height:100vh;}
+  header{padding:20px 28px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);}
+  .logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:1.1rem;}
+  .logo-icon{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,#00e5a0,#00b4d8);display:grid;place-items:center;font-size:17px;}
+  .badge{font-family:'JetBrains Mono',monospace;font-size:0.68rem;padding:4px 10px;border-radius:18px;border:1px solid var(--border);color:var(--muted);}
+  main{max-width:900px;margin:0 auto;padding:28px 20px;}
+  .wrap{position:relative;width:100%;aspect-ratio:4/3;max-height:68vh;background:var(--surface);border-radius:14px;overflow:hidden;border:1px solid var(--border);}
+  video,canvas{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;border-radius:14px;}
+  canvas{z-index:2;}
+  .overlay{position:absolute;inset:0;z-index:3;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:rgba(10,10,15,0.85);backdrop-filter:blur(16px);border-radius:14px;transition:opacity .4s;}
+  .overlay.hidden{opacity:0;pointer-events:none;}
+  .overlay h3{font-size:1.4rem;font-weight:500;}
+  .overlay p{color:var(--muted);font-size:0.9rem;max-width:340px;text-align:center;line-height:1.6;}
+  .btn-start{margin-top:6px;padding:13px 34px;border:none;border-radius:11px;background:var(--accent);color:var(--bg);font-family:'Outfit',sans-serif;font-weight:700;font-size:1rem;cursor:pointer;box-shadow:0 0 30px rgba(0,229,160,0.2);transition:all .2s;}
+  .btn-start:hover{transform:translateY(-2px);box-shadow:0 0 50px rgba(0,229,160,0.3);}
+  .btn-start:disabled{opacity:0.4;cursor:wait;}
+  .spinner{width:38px;height:38px;border:3px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite;}
+  @keyframes spin{to{transform:rotate(360deg);}}
+  .gesture{position:absolute;bottom:16px;left:50%;transform:translateX(-50%);z-index:5;padding:9px 22px;background:rgba(10,10,15,0.8);backdrop-filter:blur(10px);border:1px solid var(--accent);border-radius:26px;font-family:'JetBrains Mono',monospace;font-size:0.85rem;color:var(--accent);display:none;white-space:nowrap;}
+  .stats{display:flex;gap:14px;margin-top:14px;flex-wrap:wrap;}
+  .stat{flex:1;min-width:120px;padding:14px 16px;background:var(--surface);border:1px solid var(--border);border-radius:10px;}
+  .stat-label{font-size:0.7rem;color:var(--muted);font-family:'JetBrains Mono',monospace;text-transform:uppercase;letter-spacing:0.05em;}
+  .stat-val{font-size:1.25rem;font-weight:700;font-family:'JetBrains Mono',monospace;margin-top:2px;}
+  .c1{color:#00e5a0;}.c2{color:#ffaa00;}.c3{color:#00b4d8;}.c4{color:#ff3d71;}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo"><div class="logo-icon">✋</div><span>Hand Tracker</span></div>
+  <div class="badge">MediaPipe Vision</div>
+</header>
+<main>
+  <div class="wrap">
+    <video id="video" autoplay playsinline></video>
+    <canvas id="canvas"></canvas>
+    <div class="gesture" id="gesture"></div>
+    <div class="overlay" id="startOL">
+      <h3>손 트래킹</h3>
+      <p>웹캠으로 손의 21개 랜드마크를 실시간 감지합니다.</p>
+      <button class="btn-start" id="startBtn" onclick="go()">카메라 시작</button>
+    </div>
+    <div class="overlay hidden" id="loadOL">
+      <div class="spinner"></div>
+      <p id="loadMsg">MediaPipe 모델 로딩 중...</p>
+    </div>
+  </div>
+  <div class="stats">
+    <div class="stat"><div class="stat-label">FPS</div><div class="stat-val c1" id="vFps">—</div></div>
+    <div class="stat"><div class="stat-label">감지된 손</div><div class="stat-val c2" id="vHands">0</div></div>
+    <div class="stat"><div class="stat-label">랜드마크</div><div class="stat-val c3" id="vPts">0</div></div>
+    <div class="stat"><div class="stat-label">좌/우</div><div class="stat-val c4" id="vSide">—</div></div>
+  </div>
+</main>
+
+<script type="module">
+import {FilesetResolver, HandLandmarker} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18";
+
+let hl=null,running=false,aid=null;
+const C=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[0,9],[9,10],[10,11],[11,12],[0,13],[13,14],[14,15],[15,16],[0,17],[17,18],[18,19],[19,20],[5,9],[9,13],[13,17]];
+function gc(i){if(i<=4)return"#ff3d71";if(i<=8)return"#ffaa00";if(i<=12)return"#00e5a0";if(i<=16)return"#00b4d8";return"#a855f7";}
+
+window.go = async function(){
+  const btn=document.getElementById("startBtn"),s=document.getElementById("startOL"),l=document.getElementById("loadOL"),msg=document.getElementById("loadMsg");
+  btn.disabled=true; s.classList.add("hidden"); l.classList.remove("hidden");
+  try{
+    if(!hl){
+      msg.textContent="WASM 런타임 초기화 중...";
+      const v=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm");
+      msg.textContent="모델 다운로드 중...";
+      hl=await HandLandmarker.createFromOptions(v,{baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task",delegate:"GPU"},runningMode:"VIDEO",numHands:2});
+    }
+    msg.textContent="카메라 연결 중...";
+    const video=document.getElementById("video");
+    const stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:960},facingMode:"user"}});
+    video.srcObject=stream;
+    await new Promise(r=>{video.onloadeddata=r;});
+    const canvas=document.getElementById("canvas");
+    canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+    l.classList.add("hidden"); running=true;
+    let lt=0,fa=[];
+    function loop(){
+      if(!running)return;
+      const now=performance.now(),r=hl.detectForVideo(video,now);
+      const ctx=canvas.getContext("2d"); ctx.clearRect(0,0,canvas.width,canvas.height);
+      if(lt){fa.push(1000/(now-lt));if(fa.length>30)fa.shift();}lt=now;
+      const fps=fa.length?Math.round(fa.reduce((a,b)=>a+b)/fa.length):0;
+      const nh=r.landmarks?r.landmarks.length:0;
+      document.getElementById("vFps").textContent=fps;
+      document.getElementById("vHands").textContent=nh;
+      document.getElementById("vPts").textContent=nh*21;
+      if(nh>0&&r.handednesses){document.getElementById("vSide").textContent=r.handednesses.map(h=>h[0].categoryName==="Left"?"오른손":"왼손").join(" / ");}else{document.getElementById("vSide").textContent="—";}
+      const tag=document.getElementById("gesture");
+      if(r.landmarks){
+        for(const lms of r.landmarks){const W=canvas.width,H=canvas.height;for(const[a,b]of C){ctx.beginPath();ctx.moveTo(lms[a].x*W,lms[a].y*H);ctx.lineTo(lms[b].x*W,lms[b].y*H);ctx.strokeStyle=gc(Math.max(a,b));ctx.lineWidth=3;ctx.globalAlpha=0.55;ctx.stroke();ctx.globalAlpha=1;}const tips=[4,8,12,16,20];for(let i=0;i<lms.length;i++){const x=lms[i].x*W,y=lms[i].y*H,iT=tips.includes(i),rd=iT?7:4;ctx.beginPath();ctx.arc(x,y,rd+4,0,Math.PI*2);ctx.fillStyle=gc(i);ctx.globalAlpha=0.2;ctx.fill();ctx.globalAlpha=1;ctx.beginPath();ctx.arc(x,y,rd,0,Math.PI*2);ctx.fillStyle=gc(i);ctx.fill();if(iT){ctx.beginPath();ctx.arc(x,y,2.5,0,Math.PI*2);ctx.fillStyle="#fff";ctx.fill();}}}
+        const lm=r.landmarks[0],ext=[];ext.push(Math.abs(lm[4].x-lm[2].x)>0.06);[[8,6],[12,10],[16,14],[20,18]].forEach(([t,p])=>ext.push(lm[t].y<lm[p].y));const cnt=ext.filter(Boolean).length;let g="";
+        if(cnt===0)g="✊ 주먹";else if(cnt===5)g="🖐️ 펼친 손";else if(!ext[0]&&ext[1]&&!ext[2]&&!ext[3]&&!ext[4])g="☝️ 검지";else if(!ext[0]&&ext[1]&&ext[2]&&!ext[3]&&!ext[4])g="✌️ 브이";else if(ext[0]&&!ext[1]&&!ext[2]&&!ext[3]&&ext[4])g="🤟 사랑해";
+        if(g){tag.textContent=g;tag.style.display="block";}else{tag.style.display="none";}
+      }else{tag.style.display="none";}
+      aid=requestAnimationFrame(loop);
+    }
+    loop();
+  }catch(e){
+    l.classList.add("hidden");s.classList.remove("hidden");
+    btn.disabled=false;btn.textContent="다시 시도";
+    alert("오류: "+e.message);
+  }
+};
+</script>
+</body>
+</html>
